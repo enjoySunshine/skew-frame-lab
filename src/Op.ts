@@ -1456,6 +1456,78 @@ export class Polygon {
   }
 
   /**
+   * Get the tight bounding box of a polygon: the smallest rectangle that covers
+   * every point, rotated to hug the polygon's own edges instead of the axes.
+   * Unlike [`Geom.boundingBox`](#link), which stays axis-aligned, this frame
+   * turns with the polygon, so a rotated rectangle gets its own four corners
+   * back with no slack. One side of the minimum-area rectangle is always
+   * collinear with an edge of the convex hull, so each hull edge is tried as
+   * the frame's orientation and the smallest frame wins.
+   * @param poly a Group or an Iterable<PtLike> representing a polygon
+   * @returns a Group of 4 Pts for the frame's corners, in the same winding as
+   * the convex hull. A degenerate polygon (a single point or a line) yields a
+   * zero-area frame with coincident corners, and fewer than 3 points yields an
+   * empty Group, matching [`Polygon.convexHull`](#link).
+   */
+  static tightBoundingBox(poly: PtLikeIterable): Group {
+    const hull = Polygon.convexHull(poly);
+    const n = hull.length;
+    if (n === 1) {
+      // hull corners may be plain arrays when the input wasn't a Group
+      const p = hull[0];
+      return new Group(
+        new Pt(p[0], p[1]),
+        new Pt(p[0], p[1]),
+        new Pt(p[0], p[1]),
+        new Pt(p[0], p[1]),
+      );
+    }
+
+    let box = new Group();
+    let minArea = Infinity;
+    // a 2-point hull is a single segment; a larger hull walks every edge
+    const edges = n === 2 ? 1 : n;
+    for (let i = 0; i < edges; i++) {
+      const a = hull[i];
+      const b = hull[(i + 1) % n];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const mag = Math.sqrt(dx * dx + dy * dy);
+      // unit edge direction and its left normal frame the candidate rect
+      const ux = dx / mag;
+      const uy = dy / mag;
+      const nx = -uy;
+      const ny = ux;
+
+      let umin = Infinity;
+      let umax = -Infinity;
+      let vmin = Infinity;
+      let vmax = -Infinity;
+      for (let k = 0; k < n; k++) {
+        const p = hull[k];
+        const u = p[0] * ux + p[1] * uy;
+        const v = p[0] * nx + p[1] * ny;
+        if (u < umin) umin = u;
+        if (u > umax) umax = u;
+        if (v < vmin) vmin = v;
+        if (v > vmax) vmax = v;
+      }
+
+      const area = (umax - umin) * (vmax - vmin);
+      if (area < minArea) {
+        minArea = area;
+        box = new Group(
+          new Pt(ux * umin + nx * vmin, uy * umin + ny * vmin),
+          new Pt(ux * umax + nx * vmin, uy * umax + ny * vmin),
+          new Pt(ux * umax + nx * vmax, uy * umax + ny * vmax),
+          new Pt(ux * umin + nx * vmax, uy * umin + ny * vmax),
+        );
+      }
+    }
+    return box;
+  }
+
+  /**
    * Given a point in the polygon as an origin, get an array of lines that connect all the remaining points to the origin point.
    * @param poly a Group or an Iterable<Pt> representing a polygon
    * @param originIndex the origin point's index in the polygon

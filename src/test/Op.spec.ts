@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Circle, Curve, Line, Polygon, Rectangle, Triangle } from "../Op";
-import { Num } from "../Num";
+import { Geom, Num } from "../Num";
 import { Group, Pt } from "../Pt";
 import { Util } from "../Util";
 import { orient2d } from "../_triangulate";
@@ -597,6 +597,139 @@ describe("Polygon", () => {
       [15, 15],
     ]);
     expect(Polygon.toRects(new Set([first]))).toHaveLength(2);
+  });
+
+  describe("tightBoundingBox", () => {
+    // a 4x2 board centered on the origin, rotated so it sits askew on the
+    // stage; corners are written to 4 decimal places
+    const board = () =>
+      Group.fromArray([
+        [-0.7071, -2.1213],
+        [2.1213, 0.7071],
+        [0.7071, 2.1213],
+        [-2.1213, -0.7071],
+      ]);
+    const round4 = (pts: ArrayLike<ArrayLike<number>>) =>
+      groupValues(pts)
+        .map((p) => p.map((v) => Math.round(v * 1e4) / 1e4))
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+    it("hugs a rotated rectangle's own edges instead of the axes", () => {
+      const tight = Polygon.tightBoundingBox(board());
+      expect(tight).toHaveLength(4);
+      // the frame's corners are the board's corners, to 4 decimal places
+      expect(round4(tight)).toEqual([
+        [-2.1213, -0.7071],
+        [-0.7071, -2.1213],
+        [0.7071, 2.1213],
+        [2.1213, 0.7071],
+      ]);
+      expect(round4(tight)).toEqual(round4(board()));
+
+      // long side 4, short side 2, area 8 — within a thousandth
+      const sides = Array.from(Polygon.perimeter(tight, true).segments).sort();
+      expect(sides[0]).toBeCloseTo(2, 3);
+      expect(sides[1]).toBeCloseTo(2, 3);
+      expect(sides[2]).toBeCloseTo(4, 3);
+      expect(sides[3]).toBeCloseTo(4, 3);
+      expect(Polygon.area(tight)).toBeCloseTo(8, 3);
+      expect(Polygon.centroid(tight)[0]).toBeCloseTo(0, 6);
+      expect(Polygon.centroid(tight)[1]).toBeCloseTo(0, 6);
+
+      // from the center: 1 to each long edge, 2 to each short edge
+      const distances = Polygon.lines(tight, true)
+        .map((edge) => Line.distanceFromPt(edge, [0, 0]))
+        .sort();
+      expect(distances[0]).toBeCloseTo(1, 4);
+      expect(distances[1]).toBeCloseTo(1, 4);
+      expect(distances[2]).toBeCloseTo(2, 4);
+      expect(distances[3]).toBeCloseTo(2, 4);
+    });
+
+    it("keeps the axis-aligned box and polygon measures as they were", () => {
+      const pts = board();
+      // the axis-aligned outer frame keeps its current min/max readings
+      const axis = Geom.boundingBox(pts);
+      expect(axis[0][0]).toBeCloseTo(-2.1213, 6);
+      expect(axis[0][1]).toBeCloseTo(-2.1213, 6);
+      expect(axis[1][0]).toBeCloseTo(2.1213, 6);
+      expect(axis[1][1]).toBeCloseTo(2.1213, 6);
+      const axisSize = Rectangle.size(axis);
+      expect(axisSize[0]).toBeCloseTo(4.2426, 4);
+      expect(axisSize[1]).toBeCloseTo(4.2426, 4);
+      const axisArea = axisSize[0] * axisSize[1];
+      expect(axisArea).toBeCloseTo(18, 3);
+
+      // the slack between the two frames is the returned 10
+      const tightArea = Polygon.area(Polygon.tightBoundingBox(pts));
+      expect(axisArea - tightArea).toBeCloseTo(10, 3);
+
+      // area and centroid of the board itself are unchanged
+      expect(Polygon.area(pts)).toBeCloseTo(8, 3);
+      expect(Polygon.centroid(pts)[0]).toBeCloseTo(0, 6);
+      expect(Polygon.centroid(pts)[1]).toBeCloseTo(0, 6);
+    });
+
+    it("covers (0,0) with both frames but (2,2) only with the dashed box", () => {
+      const tight = Polygon.tightBoundingBox(board());
+      const axis = Geom.boundingBox(board());
+      expect(Rectangle.withinBound(axis, [2, 2])).toBe(true);
+      expect(Polygon.hasIntersectPoint(tight, [2, 2])).toBe(false);
+      expect(Rectangle.withinBound(axis, [0, 0])).toBe(true);
+      expect(Polygon.hasIntersectPoint(tight, [0, 0])).toBe(true);
+      // the four corners sit on both the board's edges and the tight frame
+      for (const corner of board()) {
+        expect(
+          Polygon.lines(tight, true).some(
+            (edge) => Line.distanceFromPt(edge, corner) < 1e-6,
+          ),
+        ).toBe(true);
+      }
+    });
+
+    it("frames axis-aligned and degenerate polygons too", () => {
+      // an upright rectangle frames itself exactly
+      expect(round4(Polygon.tightBoundingBox(square()))).toEqual([
+        [0, 0],
+        [0, 10],
+        [10, 0],
+        [10, 10],
+      ]);
+      // a line degenerates to a zero-area frame on its own endpoints
+      const flat = Polygon.tightBoundingBox([
+        [0, 0],
+        [1, 1],
+        [2, 2],
+      ]);
+      expect(flat).toHaveLength(4);
+      expect(Polygon.area(flat)).toBe(0);
+      expect(round4(flat)).toEqual([
+        [0, 0],
+        [0, 0],
+        [2, 2],
+        [2, 2],
+      ]);
+      // a single repeated point degenerates to that point
+      const dot = Polygon.tightBoundingBox([
+        [3, 4],
+        [3, 4],
+        [3, 4],
+      ]);
+      expect(groupValues(dot)).toEqual([
+        [3, 4],
+        [3, 4],
+        [3, 4],
+        [3, 4],
+      ]);
+      // fewer than 3 points can't frame anything
+      expect(Polygon.tightBoundingBox([])).toHaveLength(0);
+      expect(
+        Polygon.tightBoundingBox([
+          [0, 0],
+          [1, 1],
+        ]),
+      ).toHaveLength(0);
+    });
   });
 });
 
